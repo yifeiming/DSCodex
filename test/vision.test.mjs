@@ -55,7 +55,13 @@ for (const authorization of [undefined, "Bearer private-chatgpt-token"]) {
       assert.equal(response.status, 200);
       await response.text();
       assert.equal(received.at(-1).body.model, "deepseek-flash");
-      assert.deepEqual(received.at(-1).body.input, input);
+      // The history is forwarded unchanged apart from the closing user turn DeepSeek
+      // needs: the replay must not end on a tool output no user message followed.
+      assert.deepEqual(received.at(-1).body.input, [...input, {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "[dscodex] Continue from the tool results above." }],
+      }]);
       assert.equal(received.at(-1).headers.authorization, "Bearer test-key");
     }
     assert.equal(gptCalls, 0);

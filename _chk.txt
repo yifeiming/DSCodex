@@ -1,0 +1,33 @@
+--- ????? Codex ??? ---
+pid=11760  name=wscript.exe  exe=C:\Windows\System32\wscript.exe
+pid=14420  name=node.exe  exe=C:\Program Files\nodejs\node.exe
+pid=21904  name=node.exe  exe=C:\Program Files\nodejs\node.exe
+pid=26704  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=25668  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=25872  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=30744  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=30768  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=30804  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=31736  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=26720  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=31952  name=codex.exe  exe=C:\Users\???\AppData\Local\OpenAI\Codex\bin\80f78947ad880e6e\codex.exe
+pid=1124  name=ssh.exe  exe=C:\Windows\System32\OpenSSH\ssh.EXE
+pid=34100  name=codex-computer-use-swift.exe  exe=C:\Users\???\AppData\Local\OpenAI\Codex\runtimes\cua_node\7f75cff94511d5f8\bin\node_modules\@oai\sky\bin\windows\swift\x64\codex-computer-use-swift.exe
+pid=33644  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=29816  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=7296  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=7432  name=ChatGPT.exe  exe=C:\Program Files\WindowsApps\OpenAI.Codex_26.917.8451.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+pid=10772  name=powershell.exe  exe=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.EXE
+--- Electron ????WindowsApps ?? Codex?---
+pid=7296  name=ChatGPT
+pid=7432  name=ChatGPT
+pid=25668  name=ChatGPT
+pid=25872  name=ChatGPT
+pid=26704  name=ChatGPT
+pid=26720  name=ChatGPT
+pid=29816  name=ChatGPT
+pid=30744  name=ChatGPT
+pid=30768  name=ChatGPT
+pid=30804  name=ChatGPT
+pid=31736  name=ChatGPT
+pid=33644  name=ChatGPT

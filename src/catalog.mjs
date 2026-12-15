@@ -20,7 +20,9 @@ function clone(value) {
 // start). Backfill known-required fields on native entries with safe
 // defaults; the DeepSeek entry sets its own values explicitly.
 const NATIVE_ENTRY_DEFAULTS = {
-  prefer_websockets: true,
+  // Default to HTTP (SSE) transport: the relay's websocket bridge to chatgpt.com
+  // is unreliable, while plain streaming HTTP works.
+  prefer_websockets: false,
   supports_reasoning_summaries: false,
 };
 
@@ -40,6 +42,9 @@ function backfillNativeEntry(model) {
   for (const [key, value] of Object.entries(NATIVE_ENTRY_DEFAULTS)) {
     if (entry[key] === undefined) entry[key] = value;
   }
+  // Registry caches may carry prefer_websockets: true from an older Codex build;
+  // force HTTP transport so the relay does not attempt the websocket bridge.
+  entry.prefer_websockets = false;
   // Codex CLI 0.146+ requires this legacy top-level field even though current
   // desktop caches carry the same instructions only in model_messages.
   if (typeof entry.base_instructions !== "string") {
@@ -108,7 +113,51 @@ export function buildDeepSeekCatalogEntry(template, model = DEEPSEEK_MODELS[0]) 
   return entry;
 }
 
-export function buildCatalog(cache) {
+// A pooled account becomes a *selectable* model: the Codex picker only knows
+// slugs, so the account index has to live in the slug itself (`gpt-6.1-sol#2`).
+// proxy.mjs strips the suffix before the request leaves for chatgpt.com and pins
+// the turn to that account. Only `visibility: "list"` entries are duplicated —
+// hidden helper models would just bloat the dropdown.
+//
+// The free tier answers 400 model_not_found for anything above Luna (see the
+// account-retry branch in proxy.mjs). Advertising those pairs would produce a
+// picker full of options that always fail, so they are skipped up front.
+function accountServesModel(account, entry) {
+  const plan = String(account?.planType ?? account?.quota?.planType ?? "").toLowerCase();
+  if (plan !== "free") return true;
+  return /luna/i.test(entry.slug);
+}
+
+function expandByAccount(entries, accounts) {
+  const usable = accounts.filter((account) => account && account.enabled !== false && !account.needsLogin);
+  if (usable.length < 2) return entries;
+
+  const out = [];
+  for (const entry of entries) {
+    if (entry.visibility !== "list") {
+      out.push(entry);
+      continue;
+    }
+    // Keep an unnumbered entry so "just use whatever account is free" still
+    // works; the numbered ones are explicit overrides.
+    out.push({
+      ...clone(entry),
+      display_name: `${entry.display_name} (auto)`,
+      description: `${entry.description} · automatic account selection`,
+    });
+    usable.forEach((account, index) => {
+      if (!accountServesModel(account, entry)) return;
+      const variant = clone(entry);
+      variant.slug = `${entry.slug}#${index + 1}`;
+      variant.display_name = `${entry.display_name} (${index + 1})`;
+      variant.description = `${entry.description} · account ${index + 1}${account.email ? ` ${account.email}` : ""}`;
+      out.push(variant);
+    });
+  }
+  return out;
+}
+
+export function buildCatalog(cache, { accounts = [] } = {}) {
   if (!Array.isArray(cache?.models) || cache.models.length === 0) {
     throw new Error("Codex models_cache.json has no model templates; open Codex once, then retry");
   }
@@ -120,7 +169,7 @@ export function buildCatalog(cache) {
   return {
     models: [
       ...DEEPSEEK_MODELS.map((model) => buildDeepSeekCatalogEntry(template, model)),
-      ...nativeModels.map(backfillNativeEntry),
+      ...expandByAccount(nativeModels.map(backfillNativeEntry), accounts),
     ],
   };
 }
@@ -148,7 +197,7 @@ export function writeCatalog({ catalogPath, catalog }) {
   return catalog;
 }
 
-export function syncCatalog({ cachePath, catalogPath }) {
+export function syncCatalog({ cachePath, catalogPath, accounts = [] }) {
   const cache = JSON.parse(readFileSync(cachePath, "utf8"));
-  return writeCatalog({ catalogPath, catalog: buildCatalog(cache) });
+  return writeCatalog({ catalogPath, catalog: buildCatalog(cache, { accounts }) });
 }

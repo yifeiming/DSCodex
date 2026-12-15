@@ -41,6 +41,8 @@ import {
   validateProxyUrl,
 } from "./proxy-config.mjs";
 import { createProxyServer } from "./proxy.mjs";
+import { manageAccounts } from "./account-cli.mjs";
+import { createAccountPool } from "./accounts.mjs";
 import {
   authenticateSupervisorOwner,
   readSupervisorState,
@@ -335,9 +337,30 @@ async function health(port, routerToken = "") {
   }
 }
 
+// The catalog has to know how many accounts exist so it can emit one numbered
+// entry per account. Reading the pool is best-effort: a broken or absent
+// accounts.dat must not stop the router from starting with a plain catalog.
+function poolAccountsForCatalog(paths) {
+  try {
+    const pool = createAccountPool({ file: paths.accountsFile, keyFile: paths.keyFile });
+    return pool.list().map((account) => ({
+      enabled: account.enabled !== false,
+      needsLogin: account.needsLogin === true,
+      email: account.email,
+      planType: account.quota?.planType ?? null,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 function syncIfPossible(paths) {
   if (existsSync(paths.cache) && existsSync(paths.catalog)) {
-    syncCatalog({ cachePath: paths.cache, catalogPath: paths.catalog });
+    syncCatalog({
+      cachePath: paths.cache,
+      catalogPath: paths.catalog,
+      accounts: poolAccountsForCatalog(paths),
+    });
   }
 }
 
@@ -501,6 +524,11 @@ async function serve(port) {
       process.exit(0);
     });
   };
+  const accountPool = createAccountPool({
+    file: paths.accountsFile,
+    keyFile: paths.keyFile,
+    logger,
+  });
   server = createProxyServer({
     deepSeekKey,
     models: loadModels(paths),
@@ -509,6 +537,7 @@ async function serve(port) {
     shutdownToken,
     instanceId,
     onShutdown: shutdown,
+    accountPool,
   });
   // The serve process owns the pid file so `stop` works no matter who launched
   // it — `start`, launchd, systemd, or the Windows Task Scheduler.
@@ -523,6 +552,16 @@ async function serve(port) {
     writePidState(paths, { pid: process.pid, port, routerToken, shutdownToken, instanceId });
     console.log(`${ts()} DSCodex ${VERSION} listening at http://${HOST}:${port}/v1`);
     console.log(`${ts()} DeepSeek key: ${deepSeekKey ? "configured" : "missing (GPT OAuth passthrough still works)"}`);
+    let pooled;
+    try {
+      const poolStatus = accountPool.status();
+      pooled = poolStatus.count
+        ? `${poolStatus.count} pooled (${poolStatus.accounts.filter((entry) => entry.available).length} available)`
+        : "none (forwarding the caller's Codex login)";
+    } catch (error) {
+      pooled = `unavailable (${error instanceof Error ? error.message : String(error)})`;
+    }
+    console.log(`${ts()} ChatGPT accounts: ${pooled}`);
   });
 }
 
@@ -1096,6 +1135,157 @@ async function status(port) {
   console.log(`running (${HOST}:${port}); DeepSeek key ${ready.deepseek_key ? "configured" : "missing"}`);
 }
 
+// Two Windows shells surface the same quota data: a tray icon with a menu, and a
+// borderless strip docked to the taskbar. Both are PowerShell + WinForms scripts
+// started through a generated VBS launcher.
+const OVERLAYS = {
+  tray: {
+    label: "Tray",
+    script: "dscodex-tray.ps1",
+    pid: "tray.pid",
+    vbs: "tray-run.vbs",
+    log: "tray.log",
+    hint: [
+      "The coloured dot sits in the notification area, bottom-right of the taskbar.",
+      "If Windows 11 folded it into the overflow panel, drag it out from the ^ arrow.",
+    ],
+  },
+  hud: {
+    label: "HUD",
+    script: "dscodex-hud.ps1",
+    pid: "hud.pid",
+    vbs: "hud-run.vbs",
+    log: "hud.log",
+    hint: [
+      "A strip pinned to the taskbar's top-right corner shows 5h and weekly percentages.",
+      "Drag it anywhere; right-click for refresh or quit.",
+    ],
+  },
+};
+
+function overlayFiles(paths, kind) {
+  const spec = OVERLAYS[kind];
+  return {
+    spec,
+    script: join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", spec.script),
+    pid: join(paths.stateDir, spec.pid),
+    vbs: join(paths.stateDir, spec.vbs),
+    log: join(paths.stateDir, spec.log),
+  };
+}
+
+function readOverlayPid(pidPath) {
+  if (!existsSync(pidPath)) return 0;
+  try {
+    // The PowerShell script writes a bare pid; the CLI records a JSON blob with a
+    // timestamp. Accept either so the two writers never fight over the format.
+    const raw = readFileSync(pidPath, "utf8").trim();
+    if (/^\d+$/.test(raw)) return Number(raw);
+    const state = JSON.parse(raw);
+    return Number.isInteger(state?.pid) && state.pid > 0 ? state.pid : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// process.kill() does not reliably terminate a powershell.exe parked in a STA
+// message loop; taskkill /F does. Without this a stopped overlay lingered, kept
+// the single-instance mutex, and made every later start fail silently.
+function forceKill(pid) {
+  return new Promise((resolve) => {
+    const killer = spawn("taskkill", ["/F", "/PID", String(pid)], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    killer.on("exit", () => resolve());
+    killer.on("error", () => resolve());
+  });
+}
+
+async function manageOverlay(kind, subcommand, paths) {
+  if (process.platform !== "win32") {
+    throw new Error(`The ${kind} is Windows-only: it is built on WinForms`);
+  }
+  const { spec, script, pid, vbs, log } = overlayFiles(paths, kind);
+  const label = spec.label;
+  const running = readOverlayPid(pid);
+  const alive = running > 0 && processAlive(running);
+
+  if (subcommand === "status") {
+    if (alive) {
+      console.log(`${label}: running (pid ${running})`);
+      return;
+    }
+    console.log(`${label}: not running`);
+    if (running && existsSync(pid)) unlinkSync(pid);
+    return;
+  }
+  if (subcommand === "stop") {
+    if (!alive) {
+      if (existsSync(pid)) unlinkSync(pid);
+      console.log(`${label}: not running`);
+      return;
+    }
+    await forceKill(running);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    if (existsSync(pid)) unlinkSync(pid);
+    console.log(`${label}: stopped (pid ${running})`);
+    return;
+  }
+  if (subcommand !== "start") {
+    throw new Error(`Unknown ${kind} subcommand: ${subcommand} (use start | stop | status)`);
+  }
+
+  if (alive) {
+    console.log(`${label}: already running (pid ${running})`);
+    return;
+  }
+  if (!existsSync(script)) throw new Error(`${label} script not found at ${script}`);
+  mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+
+  // Launch through a generated VBS instead of spawning powershell directly.
+  // A direct child inherits this console, so closing the terminal (or Ctrl+C)
+  // takes the overlay down with it, while `detached: true` sets DETACHED_PROCESS
+  // and makes powershell exit immediately. WScript.Shell.Run with
+  // bWaitOnReturn=False produces a genuinely independent process.
+  const vbsBody = [
+    'Set shell = CreateObject("Wscript.Shell")',
+    `shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File ""${script}""", 0, False`,
+  ].join("\r\n");
+  // UTF-16LE with BOM so wscript reads the Chinese profile path correctly.
+  writeFileSync(vbs, `\uFEFF${vbsBody}\r\n`, "utf16le");
+
+  const launcher = spawn("wscript.exe", [vbs], { stdio: "ignore", windowsHide: true });
+  launcher.unref();
+
+  // The script writes its own pid once it owns the mutex; spawn()'s pid is not
+  // always the powershell.exe pid, so trusting it would report a live overlay as
+  // dead (or a dead one as live).
+  let overlayPid = 0;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    overlayPid = readOverlayPid(pid);
+    if (overlayPid && processAlive(overlayPid)) break;
+  }
+  if (!(overlayPid > 0 && processAlive(overlayPid))) {
+    let detail = "";
+    if (existsSync(log)) {
+      try {
+        detail = readFileSync(log, "utf8").trim().split(/\r?\n/).slice(-3).join(" | ");
+      } catch { /* ignore */ }
+    }
+    if (existsSync(pid)) unlinkSync(pid);
+    throw new Error(
+      `The ${label} process exited immediately.`
+        + (detail ? ` Last log: ${detail}` : "")
+        + ` Run \`${kind} stop\` to clear a stale instance first.`,
+    );
+  }
+  writeFileSync(pid, `${JSON.stringify({ pid: overlayPid, startedAt: Date.now() })}\n`, { mode: 0o600 });
+  console.log(`${label}: started (pid ${overlayPid})`);
+  for (const line of spec.hint) console.log(line);
+}
+
 async function manageKey(subcommand, paths, port) {
   if (subcommand === "set") {
     const key = process.env.DEEPSEEK_API_KEY?.trim() || launchctlKey() || await promptSecret("DeepSeek API Key: ");
@@ -1180,6 +1370,14 @@ Usage: dscodex <command> [--port ${DEFAULT_PORT}]
   proxy set   store the outbound proxy for GPT traffic (e.g. http://127.0.0.1:10808)
   proxy status  show where the proxy comes from
   proxy clear   remove the stored proxy
+  accounts list   show pooled ChatGPT accounts, plan, and quota window
+  accounts login  --label NAME  sign in another ChatGPT account into the pool
+  accounts add    --from-auth [--label NAME]  import the current ~/.codex/auth.json login
+  accounts remove|enable|disable  <id|label|email>
+  accounts refresh [id]  force a token refresh for one account or all
+  accounts quota [id]    probe the live 5h/weekly window for one account or all
+  tray start|stop|status  show each account's quota in the Windows notification area
+  hud start|stop|status   show 5h/weekly percentages as a strip on the taskbar
   start       run the loopback router in the background
   serve       run the loopback router in the foreground
   autostart enable|disable|status  run the router automatically at login
@@ -1250,11 +1448,18 @@ async function main() {
       break;
     }
     case "sync": {
-      const catalog = syncCatalog({ cachePath: paths.cache, catalogPath: paths.catalog });
+      const catalog = syncCatalog({
+        cachePath: paths.cache,
+        catalogPath: paths.catalog,
+        accounts: poolAccountsForCatalog(paths),
+      });
       console.log(`Synced ${catalog.models.length} catalog entries`);
       break;
     }
     case "key": await manageKey(args[0] ?? "status", paths, port); break;
+    case "accounts": await manageAccounts(args[0] ?? "list", args.slice(1), paths); break;
+    case "tray": await manageOverlay("tray", args[0] ?? "start", paths); break;
+    case "hud": await manageOverlay("hud", args[0] ?? "start", paths); break;
     case "proxy": await manageProxy(args[0] ?? "status", args.slice(1), paths, port); break;
     case "start": await start(port); break;
     case "serve": await serve(port); break;

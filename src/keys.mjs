@@ -8,6 +8,7 @@ const ENCODING_FIELD = "key_encoding";
 const PROXY_FIELD = "proxy_url";
 const PROXY_ENCODING_FIELD = "proxy_encoding";
 const ROUTER_TOKEN_FIELD = "router_token";
+const SECRET_ENCODING_SUFFIX = "_encoding";
 const DPAPI = "dpapi";
 const PLAIN = "plain";
 
@@ -185,4 +186,27 @@ export function deleteStoredKey(keyFile) {
   } else {
     writeRouterConfig(keyFile, config);
   }
+}
+
+// Generic protected-field access, used for the accounts vault master key. Unlike
+// readStoredKey this never swallows a decryption failure: silently returning ""
+// would mint a new master key and make the existing accounts undecryptable.
+export function readSecretField(keyFile, field) {
+  const config = readRouterConfig(keyFile);
+  const stored = typeof config?.[field] === "string" ? config[field].trim() : "";
+  if (!stored) return "";
+  return config?.[`${field}${SECRET_ENCODING_SUFFIX}`] === DPAPI ? dpapiUnprotect(stored) : stored;
+}
+
+export function writeSecretField(keyFile, field, plain) {
+  const config = configForWrite(keyFile);
+  if (!plain) {
+    delete config[field];
+    delete config[`${field}${SECRET_ENCODING_SUFFIX}`];
+  } else {
+    const encoding = process.platform === "win32" ? DPAPI : PLAIN;
+    config[field] = encoding === DPAPI ? dpapiProtect(plain) : plain;
+    config[`${field}${SECRET_ENCODING_SUFFIX}`] = encoding;
+  }
+  writeRouterConfig(keyFile, config);
 }
